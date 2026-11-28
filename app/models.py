@@ -1,7 +1,7 @@
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal
-import uuid
 
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import DateTime, Float, Numeric, String, Text, UniqueConstraint
@@ -15,9 +15,7 @@ TxStatus = Literal["new", "categorized", "needs_review"]
 
 class TransactionORM(Base):
     __tablename__ = "transactions"
-    __table_args__ = (
-        UniqueConstraint("fingerprint", name="uq_transactions_fingerprint"),
-    )
+    __table_args__ = (UniqueConstraint("fingerprint", name="uq_transactions_fingerprint"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     source: Mapped[str] = mapped_column(String(32), index=True)
@@ -38,9 +36,7 @@ class TransactionORM(Base):
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class CanonicalTransaction(BaseModel):
@@ -100,3 +96,35 @@ class IngestResponse(BaseModel):
     ingested_count: int
     duplicate_count: int
     transactions: list[TransactionResponse]
+
+
+class CategorizeRequest(BaseModel):
+    transaction_ids: list[str] | None = None
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class CategorizeResponse(BaseModel):
+    processed: int
+    categorized: int
+    needs_review: int
+    by_rules: int
+    by_external_llm: int
+
+
+class TransactionOut(BaseModel):
+    id: str
+    source: str
+    external_id: str | None = None
+    timestamp: datetime
+    amount: Decimal
+    currency: str
+    raw_merchant: str
+    normalized_merchant: str | None = None
+    description: str
+    category: str | None = None
+    budget_bucket: str | None = None
+    confidence: float | None = None
+    classifier_source: str | None = None
+    status: str
+
+    model_config = {"from_attributes": True}
