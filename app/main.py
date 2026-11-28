@@ -1,5 +1,8 @@
 import hashlib
+from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import select
@@ -9,14 +12,19 @@ from app.adapters import get_adapter, normalize_merchant_name
 from app.classifier import classify_transaction
 from app.db import get_db, init_db
 from app.models import (
+    BucketBreakdown,
     CanonicalTransaction,
     CategorizeRequest,
     CategorizeResponse,
+    CategoryBreakdown,
     IngestRequest,
     IngestResponse,
+    MonthlyReportResponse,
+    SourceBreakdown,
     TransactionORM,
     TransactionOut,
     TransactionResponse,
+    TransactionReviewRequest,
 )
 
 
@@ -176,3 +184,96 @@ def list_transactions(
 
     stmt = stmt.order_by(TransactionORM.timestamp.desc()).offset(offset).limit(limit)
     return list(db.scalars(stmt).all())
+
+
+@app.patch("/transactions/{transaction_id}/review", response_model=TransactionOut)
+def review_transaction(
+    transaction_id: str,
+    payload: TransactionReviewRequest,
+    db: Session = Depends(get_db),
+) -> TransactionORM:
+    tx = db.get(TransactionORM, transaction_id)
+    if tx is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    tx.category = payload.category
+    tx.budget_bucket = payload.budget_bucket
+    tx.confidence = 1.0
+    tx.status = "categorized"
+    if hasattr(tx, "classifier_source"):
+        tx.classifier_source = "manual_review"
+
+    db.commit()
+    db.refresh(tx)
+    return tx
+
+
+@app.get("/reports/monthly", response_model=MonthlyReportResponse)
+def get_monthly_report(
+    month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$", examples=["2026-11"]),
+    currency: str = Query(default="EUR"),
+    db: Session = Depends(get_db),
+) -> MonthlyReportResponse:
+    year_str, month_str = month.split("-")
+    year, mon = int(year_str), int(month_str)
+
+    start_dt = datetime(year, mon, 1, tzinfo=timezone.utc)
+    if mon == 12:
+        end_dt = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        end_dt = datetime(year, mon + 1, 1, tzinfo=timezone.utc)
+
+    normalized_currency = currency.strip().upper()
+    stmt = select(TransactionORM).where(
+        TransactionORM.timestamp >= start_dt,
+        TransactionORM.timestamp < end_dt,
+        TransactionORM.currency == normalized_currency,
+    )
+    rows = list(db.scalars(stmt).all())
+
+    cat_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    cat_counts: dict[str, int] = defaultdict(int)
+
+    bucket_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    bucket_counts: dict[str, int] = defaultdict(int)
+
+    source_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    source_counts: dict[str, int] = defaultdict(int)
+
+    total_amount = Decimal("0.00")
+    categorized_count = 0
+    pending_review_count = 0
+
+    for tx in rows:
+        if tx.status == "needs_review":
+            pending_review_count += 1
+        if tx.status != "categorized":
+            continue
+
+        categorized_count += 1
+        amt = Decimal(str(tx.amount))
+        total_amount += amt
+
+        cat = tx.category or "misc"
+        cat_totals[cat] += amt
+        cat_counts[cat] += 1
+
+        bucket = tx.budget_bucket or "wants"
+        bucket_totals[bucket] += amt
+        bucket_counts[bucket] += 1
+
+        source_totals[tx.source] += amt
+        source_counts[tx.source] += 1
+
+    return MonthlyReportResponse(
+        month=month,
+        currency=normalized_currency,
+        categorized_count=categorized_count,
+        pending_review_count=pending_review_count,
+        total_amount=total_amount,
+        by_category=[CategoryBreakdown(category=k, count=cat_counts[k], total=cat_totals[k]) for k in sorted(cat_totals.keys())],
+        by_bucket=[
+            BucketBreakdown(budget_bucket=k, count=bucket_counts[k], total=bucket_totals[k]) for k in sorted(bucket_totals.keys())
+        ],
+        by_source=[SourceBreakdown(source=k, count=source_counts[k], total=source_totals[k]) for k in sorted(source_totals.keys())],
+    )

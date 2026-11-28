@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import DateTime, Float, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.config import settings
 from app.db import Base
 
 SourceType = Literal["amex", "apple_wallet", "mastercard", "paypal", "generic"]
@@ -128,3 +129,53 @@ class TransactionOut(BaseModel):
     status: str
 
     model_config = {"from_attributes": True}
+
+
+class TransactionReviewRequest(BaseModel):
+    category: str
+    budget_bucket: str
+
+    @field_validator("category")
+    @classmethod
+    def validate_category(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if cleaned not in settings.allowed_categories:
+            raise ValueError(f"Unsupported category: {cleaned}")
+        return cleaned
+
+    @field_validator("budget_bucket")
+    @classmethod
+    def validate_bucket(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if cleaned not in settings.allowed_buckets:
+            raise ValueError(f"Unsupported budget_bucket: {cleaned}")
+        return cleaned
+
+
+class CategoryBreakdown(BaseModel):
+    category: str
+    count: int
+    total: Decimal
+
+
+class BucketBreakdown(BaseModel):
+    budget_bucket: str
+    count: int
+    total: Decimal
+
+
+class SourceBreakdown(BaseModel):
+    source: str
+    count: int
+    total: Decimal
+
+
+class MonthlyReportResponse(BaseModel):
+    month: str
+    currency: str
+    categorized_count: int
+    pending_review_count: int
+    total_amount: Decimal
+    by_category: list[CategoryBreakdown]
+    by_bucket: list[BucketBreakdown]
+    by_source: list[SourceBreakdown]
