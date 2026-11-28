@@ -1,0 +1,102 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Literal
+import uuid
+
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import DateTime, Float, Numeric, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+
+SourceType = Literal["amex", "apple_wallet", "mastercard", "paypal", "generic"]
+TxStatus = Literal["new", "categorized", "needs_review"]
+
+
+class TransactionORM(Base):
+    __tablename__ = "transactions"
+    __table_args__ = (
+        UniqueConstraint("fingerprint", name="uq_transactions_fingerprint"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    source: Mapped[str] = mapped_column(String(32), index=True)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="EUR")
+
+    raw_merchant: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    account_hint: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="new", index=True)
+    category: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    budget_bucket: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+
+class CanonicalTransaction(BaseModel):
+    source: SourceType
+    external_id: str | None = None
+    timestamp: datetime
+    amount: Decimal
+    currency: str = Field(default="EUR", min_length=3, max_length=3)
+    raw_merchant: str = Field(min_length=1)
+    description: str = ""
+    account_hint: str | None = None
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_currency(cls, v: str) -> str:
+        return v.strip().upper()
+
+    @field_validator("timestamp")
+    @classmethod
+    def ensure_tz_aware(cls, v: datetime) -> datetime:
+        if v.tzinfo is None:
+            return v.replace(tzinfo=timezone.utc)
+        return v.astimezone(timezone.utc)
+
+    @field_validator("amount")
+    @classmethod
+    def quantize_amount(cls, v: Decimal) -> Decimal:
+        return v.quantize(Decimal("0.01"))
+
+
+class IngestRequest(BaseModel):
+    source: SourceType
+    transactions: list[dict[str, Any]] = Field(min_length=1)
+
+
+class TransactionResponse(BaseModel):
+    id: str
+    source: str
+    external_id: str | None
+    fingerprint: str
+    timestamp: datetime
+    amount: Decimal
+    currency: str
+    raw_merchant: str
+    description: str
+    account_hint: str | None
+    status: str
+    category: str | None
+    budget_bucket: str | None
+    confidence: float | None
+    rationale: str | None
+
+    model_config = {"from_attributes": True}
+
+
+class IngestResponse(BaseModel):
+    ingested_count: int
+    duplicate_count: int
+    transactions: list[TransactionResponse]
