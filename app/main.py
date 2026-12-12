@@ -66,10 +66,7 @@ app = FastAPI(title="Budget Categorizer API", version="0.2.0", lifespan=lifespan
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:8080",
-        "http://192.168.104.224:8080",
-    ],
+    allow_origins=["http://localhost:8080", "*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
