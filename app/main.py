@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -62,6 +63,17 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Budget Categorizer API", version="0.2.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:8080",
+        "http://192.168.104.224:8080",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/health")
@@ -277,3 +289,16 @@ def get_monthly_report(
         ],
         by_source=[SourceBreakdown(source=k, count=source_counts[k], total=source_totals[k]) for k in sorted(source_totals.keys())],
     )
+
+
+@app.delete("/transactions/{transaction_id}", status_code=204)
+def delete_transaction(
+    transaction_id: str,
+    db: Session = Depends(get_db),
+) -> None:
+    tx = db.get(TransactionORM, transaction_id)
+    if tx is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    db.delete(tx)
+    db.commit()
